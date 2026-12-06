@@ -5,13 +5,14 @@
 package gate
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os/exec"
 	"time"
+
+	"yggsync/internal/termux"
 )
 
 var (
@@ -82,20 +83,7 @@ func Check(p Policy) (skip bool, reason string) {
 }
 
 func runTermuxCommand(name string, args ...string) ([]byte, error) {
-	bin, err := exec.LookPath(name)
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), termuxTimeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.WaitDelay = termuxWaitDelay
-	out, err := cmd.Output()
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return nil, fmt.Errorf("%s timed out after %s: %w", name, termuxTimeout, ctx.Err())
-	}
-	return out, err
+	return termux.Run(termuxTimeout, termuxWaitDelay, name, args...)
 }
 
 func readBattery() (Status, bool) {

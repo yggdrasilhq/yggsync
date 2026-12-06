@@ -2,10 +2,13 @@ package gate
 
 import (
 	"bytes"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -62,7 +65,6 @@ func TestDefaultsApplied(t *testing.T) {
 	}
 }
 
-<<<<<<< HEAD
 // Notify must never block the sync run: a Termux:API app that never answers
 // its notification intent used to wedge whole runs (which then held the sync
 // lock for days, so every later run bounced with "already running"). With a
@@ -104,24 +106,57 @@ func TestNotifyNoopWithoutTermux(t *testing.T) {
 	}
 }
 
-func writeHangingScript(t *testing.T, dir, name string) {
+func writeHangingScript(t *testing.T, dir, name, pidFile string) {
 	t.Helper()
 	path := filepath.Join(dir, name)
-	// Loop forever (or until killed) to simulate a wedged termux-api daemon.
-	body := "#!/bin/sh\nwhile :; do sleep 60; done\n"
+	// Spawn a child sleep and record both PIDs so tests can assert the entire
+	// process group is terminated and reaped on timeout.
+	body := "#!/bin/sh\nsleep 60 &\nchild=$!\nprintf '%s\\n%s\\n' \"$$\" \"$child\" > \"" + pidFile + "\"\nwait \"$child\"\n"
 	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
 		t.Fatalf("write %s: %v", name, err)
 	}
 }
 
+func assertProcessesGone(t *testing.T, pidFile string) {
+	t.Helper()
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read pidfile %s: %v", pidFile, err)
+	}
+	lines := strings.Fields(string(data))
+	if len(lines) < 2 {
+		t.Fatalf("expected at least 2 pids in %s, got %q", pidFile, string(data))
+	}
+	for _, s := range lines {
+		pid, err := strconv.Atoi(s)
+		if err != nil {
+			t.Fatalf("invalid pid %q: %v", s, err)
+		}
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for {
+			err := syscall.Kill(pid, 0)
+			if errors.Is(err, syscall.ESRCH) {
+				break
+			}
+			if time.Now().After(deadline) {
+				// Best-effort cleanup so a failing test does not leak sleep 60.
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+				t.Fatalf("process %d survived timeout (kill -0 err=%v)", pid, err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+}
+
 func TestCheckTimeoutProceeds(t *testing.T) {
 	dir := t.TempDir()
-	writeHangingScript(t, dir, "termux-battery-status")
+	pidFile := filepath.Join(dir, "check.pids")
+	writeHangingScript(t, dir, "termux-battery-status", pidFile)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	origTimeout := termuxTimeout
 	origWaitDelay := termuxWaitDelay
-	termuxTimeout = 100 * time.Millisecond
+	termuxTimeout = 150 * time.Millisecond
 	termuxWaitDelay = 100 * time.Millisecond
 	t.Cleanup(func() {
 		termuxTimeout = origTimeout
@@ -146,16 +181,18 @@ func TestCheckTimeoutProceeds(t *testing.T) {
 	if !strings.Contains(logs.String(), "timed out") {
 		t.Fatalf("expected timeout log, got %q", logs.String())
 	}
+	assertProcessesGone(t, pidFile)
 }
 
 func TestNotifyTimeoutReturns(t *testing.T) {
 	dir := t.TempDir()
-	writeHangingScript(t, dir, "termux-notification")
+	pidFile := filepath.Join(dir, "notify.pids")
+	writeHangingScript(t, dir, "termux-notification", pidFile)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	origTimeout := termuxTimeout
 	origWaitDelay := termuxWaitDelay
-	termuxTimeout = 100 * time.Millisecond
+	termuxTimeout = 150 * time.Millisecond
 	termuxWaitDelay = 100 * time.Millisecond
 	t.Cleanup(func() {
 		termuxTimeout = origTimeout
@@ -177,4 +214,5 @@ func TestNotifyTimeoutReturns(t *testing.T) {
 	if !strings.Contains(logs.String(), "timed out") {
 		t.Fatalf("expected timeout log, got %q", logs.String())
 	}
+	assertProcessesGone(t, pidFile)
 }

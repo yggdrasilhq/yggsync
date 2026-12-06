@@ -10,7 +10,6 @@ import (
 	"io"
 	"log"
 	"os"
-	"os/exec"
 	"sort"
 	"strings"
 	"time"
@@ -20,6 +19,7 @@ import (
 	"yggsync/internal/filter"
 	"yggsync/internal/ledger"
 	"yggsync/internal/merge"
+	"yggsync/internal/termux"
 )
 
 // conflictsReport is written at the vault root so quarantined files surface as a
@@ -521,20 +521,17 @@ func writeConflictsReport(ctx context.Context, local, remote backend.FS, job str
 	_ = remote.WriteFile(ctx, conflictsReport, bytes.NewReader(content), 0o644, now)
 }
 
+var (
+	termuxTimeout   = 15 * time.Second
+	termuxWaitDelay = 500 * time.Millisecond
+)
+
 // notifyConflicts fires a Termux notification when available; a no-op elsewhere.
 func notifyConflicts(job string, conflicts []string) {
-	bin, err := exec.LookPath("termux-notification")
-	if err != nil {
-		return
-	}
-	const timeout = 15 * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
 	msg := fmt.Sprintf("%d unmerged file(s) in %s; see CONFLICTS.md", len(conflicts), job)
-	cmd := exec.CommandContext(ctx, bin, "--title", "yggsync conflict", "--content", msg, "--id", "yggsync-"+job)
-	cmd.WaitDelay = 500 * time.Millisecond
-	if err := cmd.Run(); err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		log.Printf("runner: termux-notification timed out after %s; continuing", timeout)
+	if _, err := termux.Run(termuxTimeout, termuxWaitDelay, "termux-notification", "--title", "yggsync conflict", "--content", msg, "--id", "yggsync-"+job); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			log.Printf("runner: %v; continuing", err)
+		}
 	}
 }
