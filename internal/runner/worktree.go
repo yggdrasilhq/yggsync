@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -526,7 +527,14 @@ func notifyConflicts(job string, conflicts []string) {
 	if err != nil {
 		return
 	}
+	const timeout = 15 * time.Second
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
 	msg := fmt.Sprintf("%d unmerged file(s) in %s; see CONFLICTS.md", len(conflicts), job)
-	cmd := exec.Command(bin, "--title", "yggsync conflict", "--content", msg, "--id", "yggsync-"+job)
-	_ = cmd.Run()
+	cmd := exec.CommandContext(ctx, bin, "--title", "yggsync conflict", "--content", msg, "--id", "yggsync-"+job)
+	cmd.WaitDelay = 500 * time.Millisecond
+	if err := cmd.Run(); err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		log.Printf("runner: termux-notification timed out after %s; continuing", timeout)
+	}
 }

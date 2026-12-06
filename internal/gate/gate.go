@@ -7,10 +7,18 @@ package gate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os/exec"
 	"time"
+)
+
+var (
+	// termuxTimeout bounds every Termux API subprocess so a wedged Termux:API
+	// daemon never stalls scheduled syncs indefinitely.
+	termuxTimeout   = 15 * time.Second
+	termuxWaitDelay = 500 * time.Millisecond
 )
 
 // Policy describes when a scheduled run should be skipped. Zero-value fields
@@ -58,8 +66,10 @@ func Decide(p Policy, s Status) (skip bool, reason string) {
 	return false, ""
 }
 
-// Check reads device state and applies the policy. If the device state cannot
-// be read (non-Termux host, missing command), it does not skip.
+// Check reads device state and applies the policy. Unknown battery state
+// (missing command, timeout, non-zero exit, or malformed JSON) is treated as
+// "proceed only if not explicitly low": Check returns (false, "") so a wedged
+// or unavailable Termux API never blocks scheduled syncs.
 func Check(p Policy) (skip bool, reason string) {
 	if !p.Enabled {
 		return false, ""
@@ -71,13 +81,29 @@ func Check(p Policy) (skip bool, reason string) {
 	return Decide(p, s)
 }
 
-func readBattery() (Status, bool) {
-	bin, err := exec.LookPath("termux-battery-status")
+func runTermuxCommand(name string, args ...string) ([]byte, error) {
+	bin, err := exec.LookPath(name)
 	if err != nil {
-		return Status{}, false
+		return nil, err
 	}
-	out, err := exec.Command(bin).Output()
+	ctx, cancel := context.WithTimeout(context.Background(), termuxTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.WaitDelay = termuxWaitDelay
+	out, err := cmd.Output()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, fmt.Errorf("%s timed out after %s: %w", name, termuxTimeout, ctx.Err())
+	}
+	return out, err
+}
+
+func readBattery() (Status, bool) {
+	out, err := runTermuxCommand("termux-battery-status")
 	if err != nil {
+		if !errors.Is(err, exec.ErrNotFound) {
+			log.Printf("gate: %v; treating battery state as unknown and proceeding", err)
+		}
 		return Status{}, false
 	}
 	var raw struct {
@@ -87,6 +113,7 @@ func readBattery() (Status, bool) {
 		Status      string  `json:"status"`
 	}
 	if err := json.Unmarshal(out, &raw); err != nil {
+		log.Printf("gate: invalid termux-battery-status output (%v); treating battery state as unknown and proceeding", err)
 		return Status{}, false
 	}
 	charging := raw.Status == "CHARGING" || raw.Status == "FULL" ||
@@ -101,20 +128,9 @@ func readBattery() (Status, bool) {
 // "already running"). The notification command is started detached with a
 // short timeout and its exit is ignored.
 func Notify(title, msg string) {
-	bin, err := exec.LookPath("termux-notification")
-	if err != nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "--title", title, "--content", msg, "--id", "yggsync-gate")
-	if err := cmd.Start(); err != nil {
-		return
-	}
-	go func() {
-		_ = cmd.Wait()
-		if ctx.Err() != nil {
-			log.Printf("notification timed out (Termux:API unresponsive); continuing")
+	if _, err := runTermuxCommand("termux-notification", "--title", title, "--content", msg, "--id", "yggsync-gate"); err != nil {
+		if !errors.Is(err, exec.ErrNotFound) {
+			log.Printf("gate: %v; continuing", err)
 		}
-	}()
+	}
 }

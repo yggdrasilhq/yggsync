@@ -1,8 +1,11 @@
 package gate
 
 import (
+	"bytes"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -59,6 +62,7 @@ func TestDefaultsApplied(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
 // Notify must never block the sync run: a Termux:API app that never answers
 // its notification intent used to wedge whole runs (which then held the sync
 // lock for days, so every later run bounced with "already running"). With a
@@ -97,5 +101,80 @@ func TestNotifyNoopWithoutTermux(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Notify should return immediately without termux-notification")
+	}
+}
+
+func writeHangingScript(t *testing.T, dir, name string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	// Loop forever (or until killed) to simulate a wedged termux-api daemon.
+	body := "#!/bin/sh\nwhile :; do sleep 60; done\n"
+	if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+}
+
+func TestCheckTimeoutProceeds(t *testing.T) {
+	dir := t.TempDir()
+	writeHangingScript(t, dir, "termux-battery-status")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	origTimeout := termuxTimeout
+	origWaitDelay := termuxWaitDelay
+	termuxTimeout = 100 * time.Millisecond
+	termuxWaitDelay = 100 * time.Millisecond
+	t.Cleanup(func() {
+		termuxTimeout = origTimeout
+		termuxWaitDelay = origWaitDelay
+	})
+
+	var logs bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	start := time.Now()
+	skip, reason := Check(Policy{Enabled: true, BatteryMinPercent: 20, RequireCharging: true})
+	elapsed := time.Since(start)
+
+	if skip || reason != "" {
+		t.Fatalf("timed-out battery check must proceed, got skip=%v reason=%q", skip, reason)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("Check took %s; timeout did not abort promptly", elapsed)
+	}
+	if !strings.Contains(logs.String(), "timed out") {
+		t.Fatalf("expected timeout log, got %q", logs.String())
+	}
+}
+
+func TestNotifyTimeoutReturns(t *testing.T) {
+	dir := t.TempDir()
+	writeHangingScript(t, dir, "termux-notification")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	origTimeout := termuxTimeout
+	origWaitDelay := termuxWaitDelay
+	termuxTimeout = 100 * time.Millisecond
+	termuxWaitDelay = 100 * time.Millisecond
+	t.Cleanup(func() {
+		termuxTimeout = origTimeout
+		termuxWaitDelay = origWaitDelay
+	})
+
+	var logs bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(origOut) })
+
+	start := time.Now()
+	Notify("test title", "test body")
+	elapsed := time.Since(start)
+
+	if elapsed > 2*time.Second {
+		t.Fatalf("Notify took %s; timeout did not abort promptly", elapsed)
+	}
+	if !strings.Contains(logs.String(), "timed out") {
+		t.Fatalf("expected timeout log, got %q", logs.String())
 	}
 }
