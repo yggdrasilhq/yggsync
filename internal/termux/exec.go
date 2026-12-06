@@ -25,6 +25,11 @@ func Run(timeout, waitDelay time.Duration, name string, args ...string) ([]byte,
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.WaitDelay = waitDelay
 	configureProcessGroup(cmd)
+	// Ensure the entire process group is terminated on every exit path
+	// (deadline, WaitDelay expiry when a child holds stdout, or normal exit).
+	defer func() {
+		_ = killProcessGroup(cmd)
+	}()
 
 	out, err := cmd.Output()
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
