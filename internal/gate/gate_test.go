@@ -79,6 +79,15 @@ func TestNotifyDoesNotBlockOnHungNotifier(t *testing.T) {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
+	origTimeout := termuxTimeout
+	origWaitDelay := termuxWaitDelay
+	termuxTimeout = 100 * time.Millisecond
+	termuxWaitDelay = 100 * time.Millisecond
+	t.Cleanup(func() {
+		termuxTimeout = origTimeout
+		termuxWaitDelay = origWaitDelay
+	})
+
 	done := make(chan struct{})
 	go func() {
 		Notify("test title", "test body")

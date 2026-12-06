@@ -27,6 +27,8 @@ func Run(timeout, waitDelay time.Duration, name string, args ...string) ([]byte,
 	configureProcessGroup(cmd)
 	// Ensure the entire process group is terminated on every exit path
 	// (deadline, WaitDelay expiry when a child holds stdout, or normal exit).
+	// Limit: cmd.Output() only waits for the direct child; after the process
+	// group is killed, orphaned descendants are reparented to init, which reaps them.
 	defer func() {
 		_ = killProcessGroup(cmd)
 	}()

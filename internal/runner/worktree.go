@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"sort"
 	"strings"
 	"time"
@@ -532,6 +533,8 @@ func notifyConflicts(job string, conflicts []string) {
 	if _, err := termux.Run(termuxTimeout, termuxWaitDelay, "termux-notification", "--title", "yggsync conflict", "--content", msg, "--id", "yggsync-"+job); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			log.Printf("runner: %v; continuing", err)
+		} else if errors.Is(err, exec.ErrWaitDelay) {
+			log.Printf("runner: termux-notification WaitDelay exceeded; continuing")
 		}
 	}
 }
