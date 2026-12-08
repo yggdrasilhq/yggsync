@@ -4,10 +4,14 @@ This file tracks user-visible changes in `yggsync`.
 
 ## Unreleased
 
+## v0.4.3
+
 - Wrap all Termux API calls (`termux-battery-status`, `termux-notification`) in a
   15s timeout so a wedged Termux:API daemon never stalls scheduled syncs. On
   timeout, `gate.Check` logs the timeout and treats battery state as unknown
   (proceeding rather than blocking the schedule).
+- On a Termux API timeout the whole child process group is killed and reaped,
+  so a hung helper can no longer outlive the run that started it.
 
 ## v0.4.2
 

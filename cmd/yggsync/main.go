@@ -14,7 +14,7 @@ import (
 	"yggsync/internal/termuxjobs"
 )
 
-const version = "0.4.2"
+const version = "0.4.3"
 
 func main() {
 	// Subcommand-compatible entry: the Android wrappers invoke
