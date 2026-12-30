@@ -21,6 +21,7 @@ import (
 )
 
 type Runner struct {
+	lockWait        time.Duration
 	cfg             config.Config
 	dryRun          bool
 	worktreeOp      string
@@ -94,7 +95,7 @@ func (r *Runner) RunJobs(ctx context.Context, names []string) Summary {
 		Succeeded: make([]string, 0, len(names)),
 		Failed:    make(map[string]error),
 	}
-	unlock, err := acquireLock(config.ExpandPath(r.cfg.LockFile))
+	unlock, err := waitForLock(ctx, config.ExpandPath(r.cfg.LockFile), r.lockWait)
 	if err != nil {
 		summary.Failed["_lock"] = err
 		summary.Duration = time.Since(start)
@@ -449,6 +450,42 @@ func conflictError(jobName string, conflicts []string) error {
 	return fmt.Errorf("job %s: worktree conflicts: %s", jobName, strings.Join(conflicts, ", "))
 }
 
+// errLocked marks a lock held by another live run, as opposed to a lock file
+// that cannot be opened at all.
+var errLocked = errors.New("another yggsync run is already active")
+
+const lockPoll = 2 * time.Second
+
+// SetLockWait makes RunJobs wait up to d for another run to finish instead of
+// giving up at once. Zero, the default, keeps the immediate refusal.
+func (r *Runner) SetLockWait(d time.Duration) { r.lockWait = d }
+
+// waitForLock retries a held lock until wait has passed. Any other error is
+// returned at once, because waiting cannot cure it.
+func waitForLock(ctx context.Context, path string, wait time.Duration) (func(), error) {
+	deadline := time.Now().Add(wait)
+	waiting := false
+	for {
+		unlock, err := acquireLock(path)
+		if err == nil || !errors.Is(err, errLocked) {
+			return unlock, err
+		}
+		left := time.Until(deadline)
+		if left <= 0 {
+			return nil, err
+		}
+		if !waiting {
+			waiting = true
+			log.Printf("waiting up to %s for another yggsync run to finish", wait)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(min(lockPoll, left)):
+		}
+	}
+}
+
 func acquireLock(path string) (func(), error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
@@ -460,7 +497,7 @@ func acquireLock(path string) (func(), error) {
 	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		file.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, fmt.Errorf("another yggsync run is already active (%s)", path)
+			return nil, fmt.Errorf("%w (%s)", errLocked, path)
 		}
 		return nil, err
 	}

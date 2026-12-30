@@ -4,6 +4,14 @@ This file tracks user-visible changes in `yggsync`.
 
 ## Unreleased
 
+## v0.4.4
+
+- A scheduled run now waits up to 20 minutes for another run to finish instead
+  of giving up when the two schedules wake together. On a phone the frequent
+  notes job and the twelve-hourly media job often start in the same second, and
+  the loser used to skip its turn: half a day without a media copy. Runs started
+  by hand still refuse at once. `-lock-wait` sets the wait for either kind.
+
 ## v0.4.3
 
 - Wrap all Termux API calls (`termux-battery-status`, `termux-notification`) in a

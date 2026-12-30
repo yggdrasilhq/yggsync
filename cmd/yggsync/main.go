@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"strings"
+	"time"
 
 	"yggsync/internal/config"
 	"yggsync/internal/gate"
@@ -14,7 +15,7 @@ import (
 	"yggsync/internal/termuxjobs"
 )
 
-const version = "0.4.3"
+const version = "0.4.4"
 
 func main() {
 	// Subcommand-compatible entry: the Android wrappers invoke
@@ -54,6 +55,7 @@ func main() {
 	worktreeOp := fs.String("worktree-op", "sync", "Worktree action for worktree jobs: sync, update, or commit")
 	allowMassDelete := fs.Bool("allow-mass-delete", false, "Permit deleting a large share of hub files in one run (off by default as a safety guard)")
 	reason := fs.String("reason", "manual", "Why this run was triggered: 'manual' bypasses the device gate; anything else (e.g. 'scheduled') is gated")
+	lockWait := fs.Duration("lock-wait", -1, "How long to wait for another run to finish (default: 20m for scheduled runs, none otherwise)")
 	runtimePath := fs.String("runtime", "", "Optional device-runtime TOML providing the [gate] policy or [profiles.<name>] entries")
 	profileName := fs.String("profile", "", "Device profile from the runtime TOML used for gating and failure notifications")
 	_ = fs.Bool("resync", false, "Deprecated compatibility flag; native worktree sync no longer uses rclone bisync")
@@ -159,6 +161,7 @@ func main() {
 	ctx := context.Background()
 	r := runner.New(cfg, *dryRun, *worktreeOp, version)
 	r.SetAllowMassDelete(*allowMassDelete)
+	r.SetLockWait(effectiveLockWait(*lockWait, *reason))
 
 	summary := r.RunJobs(ctx, names)
 	for name, err := range summary.Failed {
@@ -180,6 +183,19 @@ func main() {
 		}
 		os.Exit(1)
 	}
+}
+
+// effectiveLockWait picks the wait for a busy lock. The phone's scheduler wakes
+// the frequent and the bulk job in the same window, so a scheduled run waits
+// its turn; somebody running it by hand is told at once.
+func effectiveLockWait(flagged time.Duration, reason string) time.Duration {
+	if flagged >= 0 {
+		return flagged
+	}
+	if reason == "scheduled" {
+		return 20 * time.Minute
+	}
+	return 0
 }
 
 // notifyWorthy reports whether a failed summary describes a real job
